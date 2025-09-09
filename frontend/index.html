@@ -1,0 +1,166 @@
+
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Counter EVM</title>
+  <style>
+    :root { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    body { display:flex; min-height:100dvh; align-items:center; justify-content:center; background:#0f1115; color:#e5e7eb; }
+    .card { width: min(420px, 92vw); background:#151924; padding:20px; border-radius:16px; box-shadow: 0 10px 30px rgba(0,0,0,.25); }
+    .row { display:flex; gap:10px; margin:10px 0; }
+    button { flex:1; padding:12px; border-radius:12px; border:1px solid #2b3350; background:#1a2032; color:#e5e7eb; cursor:pointer; }
+    button:hover { filter: brightness(1.1); }
+    input { flex:1; padding:12px; border-radius:12px; border:1px solid #2b3350; background:#0e1220; color:#e5e7eb; }
+    .value { font-size:40px; text-align:center; margin:10px 0 14px; }
+    .muted { color:#9aa4bf; font-size:12px; text-align:center; }
+  </style>
+  <!-- Ethers v6 from CDN -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/ethers/6.13.2/ethers.umd.min.js"></script>
+</head>
+<body>
+  <div class="card">
+    <h2>Counter EVM</h2>
+    <p class="muted">Connect your wallet, then read or update the counter.</p>
+
+    <div class="row">
+      <button id="connect">Connect Wallet</button>
+      <button id="switch">Switch Network</button>
+    </div>
+
+    <div id="addr" class="muted">Not connected</div>
+
+    <div class="value" id="value">—</div>
+
+    <div class="row">
+      <button id="read">Read</button>
+      <button id="inc">+1</button>
+      <button id="dec">-1</button>
+    </div>
+
+    <div class="row">
+      <input id="newValue" type="number" placeholder="Enter value" />
+      <button id="set">Set</button>
+    </div>
+
+    <div id="status" class="muted"></div>
+  </div>
+
+<script>
+(async () => {
+  // 1) Paste your deployed contract address here
+  const CONTRACT_ADDRESS = "0x02574476ff661530b5629DBc36c264BBbAEc1cbF";
+
+  // 2) Counter ABI (from artifacts or contract)
+  const ABI = [
+    { "inputs": [{"internalType":"int256","name":"initial","type":"int256"}], "stateMutability":"nonpayable","type":"constructor" },
+    { "anonymous": false, "inputs": [
+        {"indexed": false, "internalType": "int256", "name": "newValue", "type": "int256"},
+        {"indexed": true,  "internalType": "address", "name": "caller", "type": "address"}
+      ], "name": "ValueChanged", "type": "event" },
+    { "inputs": [], "name": "current", "outputs": [{"internalType":"int256","name":"","type":"int256"}], "stateMutability":"view", "type":"function" },
+    { "inputs": [], "name": "decrement", "outputs": [], "stateMutability":"nonpayable", "type":"function" },
+    { "inputs": [], "name": "increment", "outputs": [], "stateMutability":"nonpayable", "type":"function" },
+    { "inputs": [{"internalType":"int256","name":"newValue","type":"int256"}], "name": "set", "outputs": [], "stateMutability":"nonpayable", "type":"function" }
+  ];
+
+  const els = {
+    connect: document.getElementById('connect'),
+    switchN: document.getElementById('switch'),
+    read: document.getElementById('read'),
+    inc: document.getElementById('inc'),
+    dec: document.getElementById('dec'),
+    set: document.getElementById('set'),
+    newValue: document.getElementById('newValue'),
+    status: document.getElementById('status'),
+    addr: document.getElementById('addr'),
+    value: document.getElementById('value'),
+  };
+
+  let provider, signer, contract;
+
+  function log(msg) { els.status.textContent = msg; }
+  function fmtAddr(a) { return a ? a.slice(0,6) + '…' + a.slice(-4) : '—'; }
+
+ async function ensureWallet() {
+  if (!window.ethereum) throw new Error('No wallet found');
+  provider = new ethers.BrowserProvider(window.ethereum);
+  await provider.send('eth_requestAccounts', []);
+  const nw = await provider.getNetwork();
+  if (nw.chainId !== 84532n) { // BigInt in ethers v6
+    throw new Error('Wrong network. Click “Switch Network” to use Base Sepolia.');
+  }
+  signer = await provider.getSigner();
+  contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+  els.addr.textContent = `Connected: ${fmtAddr(await signer.getAddress())}`;
+  log('Ready on Base Sepolia');
+}
+
+async function switchToBaseSepolia() {
+  if (!window.ethereum) return;
+  try {
+    // 84532 (hex = 0x14A34)
+    await window.ethereum.request({
+      method: 'wallet_switchEthereumChain',
+      params: [{ chainId: '0x14A34' }],
+    });
+    log('Switched to Base Sepolia');
+  } catch (e) {
+    if (e.code === 4902) {
+      // Not added yet – add it using your exact network details
+      await window.ethereum.request({
+        method: 'wallet_addEthereumChain',
+        params: [{
+          chainId: '0x14A34',
+          chainName: 'Base Sepolia',
+          nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 },
+          rpcUrls: ['https://sepolia.base.org'],
+          blockExplorerUrls: ['https://sepolia-explorer.base.org'],
+        }]
+      });
+      log('Base Sepolia added. Click switch again.');
+    } else {
+      log(e.message || 'Network switch failed');
+    }
+  }
+}
+
+// Wire the button to this
+els.switchN.onclick = switchToBaseSepolia;
+
+  async function readValue() {
+    if (!contract) return log('Connect first');
+    const v = await contract.current();
+    els.value.textContent = v.toString();
+    log('Read successful');
+  }
+
+  async function tx(fn, ...args) {
+    if (!contract) return log('Connect first');
+    try {
+      log('Sending tx…');
+      const pending = await contract[fn](...args);
+      await pending.wait();
+      log('Confirmed');
+      await readValue();
+    } catch (e) {
+      log(e?.info?.error?.message || e?.shortMessage || e.message || 'Tx failed');
+    }
+  }
+
+  // Wire up UI
+  els.connect.onclick = ensureWallet;
+  els.switchN.onclick = switchToBaseSepolia;
+  els.read.onclick = readValue;
+  els.inc.onclick = () => tx('increment');
+  els.dec.onclick = () => tx('decrement');
+  els.set.onclick = () => {
+    const n = els.newValue.value;
+    if (n === '') return log('Enter a value');
+    tx('set', BigInt(n));
+  };
+})();
+</script>
+</body>
+</html>
